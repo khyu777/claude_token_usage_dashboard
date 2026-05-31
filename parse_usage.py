@@ -165,6 +165,24 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
   .card-label { font-size: 11px; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 6px; }
   .card-value { font-size: 26px; font-weight: 700; font-family: "SF Mono", "Fira Code", monospace; }
   .card-sub { font-size: 12px; color: var(--text-muted); margin-top: 3px; }
+  .card-tip { position: relative; cursor: default; }
+  .card-tip .tip-box {
+    display: none; position: absolute; bottom: calc(100% + 8px); left: 50%; transform: translateX(-50%);
+    background: #1c2128; border: 1px solid var(--border); border-radius: 6px;
+    padding: 10px 14px; font-size: 12px; color: var(--text-main); white-space: nowrap;
+    z-index: 200; pointer-events: none;
+    box-shadow: 0 4px 12px rgba(0,0,0,0.4);
+  }
+  .card-tip .tip-box::after {
+    content: ''; position: absolute; top: 100%; left: 50%; transform: translateX(-50%);
+    border: 6px solid transparent; border-top-color: var(--border);
+  }
+  .card-tip:hover .tip-box { display: block; }
+  .tip-row { display: flex; justify-content: space-between; gap: 24px; margin-bottom: 4px; }
+  .tip-row:last-child { margin-bottom: 0; }
+  .tip-label { color: var(--text-muted); }
+  .tip-val { font-family: "SF Mono","Fira Code",monospace; font-weight: 600; }
+  .tip-divider { border: none; border-top: 1px solid var(--border); margin: 6px 0; }
   .green { color: var(--green); }
   .cost { color: var(--orange); }
   .accent { color: var(--accent); }
@@ -724,15 +742,35 @@ function renderChart() {
 function renderSummary() {
   const s = VIEW.summary;
   const tot = s.total_input + s.total_output + s.total_cache_read + s.total_cache_creation;
-  document.getElementById('cards').innerHTML = [
-    {label:'Total Cost',        val:$(s.total_cost),      cls:'cost',   sub:`across ${VIEW.sessions.length} sessions`},
-    {label:'Cache Savings',     val:$(s.cache_savings),   cls:'green',  sub:`${pct(s.cache_savings_pct)} vs. no caching`},
-    {label:'Total Tokens',      val:M(tot),               cls:'accent', sub:`${M(s.total_input)} in · ${M(s.total_output)} out`},
-    {label:'Cache Read Tokens', val:M(s.total_cache_read),cls:'',       sub:`${M(s.total_cache_creation)} written to cache`},
-  ].map(c=>`<div class="card">
+  const N = n => n.toLocaleString();
+  const totTip = `
+    <div class="tip-row"><span class="tip-label">Input</span><span class="tip-val">${M(s.total_input)} (${N(s.total_input)})</span></div>
+    <div class="tip-row"><span class="tip-label">Output</span><span class="tip-val">${M(s.total_output)} (${N(s.total_output)})</span></div>
+    <div class="tip-row"><span class="tip-label">Cache read</span><span class="tip-val">${M(s.total_cache_read)} (${N(s.total_cache_read)})</span></div>
+    <div class="tip-row"><span class="tip-label">Cache write</span><span class="tip-val">${M(s.total_cache_creation)} (${N(s.total_cache_creation)})</span></div>
+    <hr class="tip-divider">
+    <div class="tip-row"><span class="tip-label">Total</span><span class="tip-val">${M(tot)} (${N(tot)})</span></div>`;
+  const cacheTip = `
+    <div class="tip-row"><span class="tip-label">Served from cache</span><span class="tip-val">${M(s.total_cache_read)} tokens</span></div>
+    <div class="tip-row"><span class="tip-label">Written to cache</span><span class="tip-val">${M(s.total_cache_creation)} tokens</span></div>
+    <hr class="tip-divider">
+    <div class="tip-row"><span class="tip-label">Cache hit ratio</span><span class="tip-val">${pct(s.total_cache_read / (s.total_cache_read + s.total_cache_creation) * 100)}</span></div>`;
+  const savTip = `
+    <div class="tip-row"><span class="tip-label">Actual cost</span><span class="tip-val">${$(s.total_cost)}</span></div>
+    <div class="tip-row"><span class="tip-label">Cost without caching</span><span class="tip-val">${$(s.total_cost + s.cache_savings)}</span></div>
+    <hr class="tip-divider">
+    <div class="tip-row"><span class="tip-label">Saved</span><span class="tip-val">${$(s.cache_savings)} (${pct(s.cache_savings_pct)})</span></div>`;
+  const cards = [
+    {label:'Total Cost',    val:$(s.total_cost),       cls:'cost',   sub:`across ${VIEW.sessions.length} sessions`, tip:savTip},
+    {label:'Cache Savings', val:$(s.cache_savings),    cls:'green',  sub:`${pct(s.cache_savings_pct)} vs. no caching`, tip:savTip},
+    {label:'Total Tokens',  val:M(tot),                cls:'accent', sub:`${M(s.total_input)} in · ${M(s.total_output)} out · ${M(s.total_cache_read)} cached · ${M(s.total_cache_creation)} written`, tip:totTip},
+    {label:'Cache Tokens',  val:M(s.total_cache_read), cls:'',       sub:`${M(s.total_cache_read)} read · ${M(s.total_cache_creation)} written`, tip:cacheTip},
+  ];
+  document.getElementById('cards').innerHTML = cards.map(c=>`<div class="card card-tip">
     <div class="card-label">${esc(c.label)}</div>
     <div class="card-value mono ${esc(c.cls)}">${esc(c.val)}</div>
     <div class="card-sub">${esc(c.sub)}</div>
+    <div class="tip-box">${c.tip}</div>
   </div>`).join('');
   const filtered = VIEW.sessions.length < DATA.sessions.length;
   const sessLabel = filtered ? `${VIEW.sessions.length} of ${DATA.sessions.length} sessions` : `${DATA.sessions.length} sessions`;

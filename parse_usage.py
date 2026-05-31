@@ -416,6 +416,25 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
   <div id="main">
     <div class="summary-grid" id="cards"></div>
 
+    <div class="section-label">Top 10 Most Expensive Prompts</div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr>
+          <th style="width:28px"></th>
+          <th>Prompt</th>
+          <th>Project</th>
+          <th>Session</th>
+          <th>Date</th>
+          <th class="r">API Calls</th>
+          <th class="r">Input</th>
+          <th class="r">Output</th>
+          <th class="r">Cache Read</th>
+          <th class="r">Cost</th>
+        </tr></thead>
+        <tbody id="top-prompts-body"></tbody>
+      </table>
+    </div>
+
     <div class="section-label">Projects</div>
     <div class="table-wrap">
       <table>
@@ -531,10 +550,18 @@ function buildView(sessions) {
   const projSess = {};
   for (const s of sessions) (projSess[s.project_path] = projSess[s.project_path]||[]).push(s);
 
+  // top 10 most expensive prompts
+  const allPrompts = [];
+  for (const s of sessions)
+    for (const p of s.prompts)
+      allPrompts.push({...p, _sess_display: s.display_name, _sess_id_short: s.session_id_short, _sess_date: s.date});
+  const topPrompts = allPrompts.sort((a,b)=>b.cost-a.cost).slice(0,10);
+
   const tw = tCost + cacheSavings;
   return {
     sessions,
     projSess,
+    topPrompts,
     projects: Object.values(projMap).sort((a,b)=>b.cost-a.cost),
     models:   Object.values(modelMap).sort((a,b)=>b.cost-a.cost),
     weeks:    Object.values(weekMap).sort((a,b)=>a.week<b.week?-1:1),
@@ -554,7 +581,7 @@ function applyFilter() {
   VIEW = buildView(sessions);
   const note = document.getElementById('filter-note');
   note.textContent = (from||to) ? `${sessions.length} of ${DATA.sessions.length} sessions` : '';
-  renderSummary(); renderProjects(); renderModels(); renderChart(); renderRecs();
+  renderSummary(); renderProjects(); renderTopPrompts(); renderModels(); renderChart(); renderRecs();
 }
 
 function resetFilter() {
@@ -689,6 +716,36 @@ function renderProjects() {
     <tr class="xrow" id="${esc(id)}">
       <td class="xcell" colspan="8">${sessionsHtml(VIEW.projSess[p.project_path])}</td>
     </tr>`;
+  }).join('');
+}
+
+// ── Top prompts table ─────────────────────────────────────────────────────────
+function renderTopPrompts() {
+  const tb = document.getElementById('top-prompts-body');
+  const prompts = VIEW.topPrompts || [];
+  if (!prompts.length) {
+    tb.innerHTML = '<tr><td colspan="10" style="padding:32px;text-align:center;color:var(--text-muted)">No prompts</td></tr>';
+    return;
+  }
+  tb.innerHTML = prompts.map((p, i) => {
+    const pid = 'TP' + i;
+    const multiTurn = p.turns.length > 1;
+    const promptDisplay = p.prompt_text
+      ? `<span class="prompt-text" title="${esc(p.prompt_text)}">${esc(trunc(p.prompt_text))}</span>`
+      : `<span class="prompt-null">(no prompt text)</span>`;
+    return `<tr class="data-row">
+      <td>${multiTurn ? `<button class="xbtn" data-t="${esc(pid)}" onclick="toggle(this)">&#9658;</button>` : ''}</td>
+      <td>${promptDisplay}</td>
+      <td style="font-size:12px;color:var(--text-muted)">${esc(p._sess_display)}</td>
+      <td class="mono" style="font-size:12px;color:var(--text-muted)">${esc(p._sess_id_short)}</td>
+      <td style="font-size:12px;color:var(--text-muted)">${esc(p._sess_date)}</td>
+      <td class="r mono">${p.turns.length}</td>
+      <td class="r mono">${M(p.input)}</td>
+      <td class="r mono">${M(p.output)}</td>
+      <td class="r mono">${M(p.cache_read)}</td>
+      <td class="r mono${p.cost>1?' cost':''}">${$(p.cost)}</td>
+    </tr>
+    ${multiTurn ? `<tr class="xrow" id="${esc(pid)}"><td class="xcell" colspan="10">${turnsHtml(p.turns)}</td></tr>` : ''}`;
   }).join('');
 }
 
@@ -852,20 +909,68 @@ function computeRecs() {
     });
   }
 
-  // 4. Most expensive single prompt
-  let maxCost = 0, maxPrompt = null, maxSess = null;
-  for (const sess of VIEW.sessions) {
-    for (const p of sess.prompts) {
-      if (p.cost > maxCost) { maxCost = p.cost; maxPrompt = p; maxSess = sess; }
+  // 4–6. Top-prompt insights
+  const top10 = VIEW.topPrompts || [];
+  if (top10.length > 0) {
+    const p1 = top10[0];
+
+    // 4a. Single dominant prompt — if #1 is ≥3× the cost of #2 it's an outlier
+    const p2cost = top10[1]?.cost || 0;
+    if (p1.cost > 0.5 && (p2cost === 0 || p1.cost / p2cost >= 3)) {
+      const label = p1.prompt_text ? `"${trunc(p1.prompt_text, 70)}"` : '(no prompt text)';
+      recs.push({ kind: p1.cost > 5 ? 'warn' : 'tip',
+        title: `Outlier prompt: ${$(p1.cost)} — ${p1.turns.length} API call${p1.turns.length !== 1 ? 's' : ''}`,
+        detail: `${label} in ${p1._sess_display}. This single prompt is ${p2cost > 0 ? (p1.cost/p2cost).toFixed(1)+'× more expensive than the next' : 'your costliest by far'}. Narrowing the scope upfront typically cuts tool-chain depth significantly.`
+      });
+    } else if (p1.cost > 0.5) {
+      // 4b. Multiple expensive prompts — show top cluster
+      const top3cost = top10.slice(0,3).reduce((s,p)=>s+p.cost,0);
+      const totalCost = s.total_cost;
+      const top3pct = totalCost > 0 ? top3cost / totalCost * 100 : 0;
+      if (top3pct > 20) {
+        const label = p1.prompt_text ? `"${trunc(p1.prompt_text, 55)}"` : '(no prompt text)';
+        recs.push({ kind: top3pct > 40 ? 'warn' : 'tip',
+          title: `Top 3 prompts = ${top3pct.toFixed(0)}% of total spend (${$(top3cost)})`,
+          detail: `Most expensive: ${$(p1.cost)} — ${label} in ${p1._sess_display}. A handful of broad requests are driving the bulk of your costs.`
+        });
+      }
     }
-  }
-  if (maxPrompt && maxCost > 0.5) {
-    const nturns = maxPrompt.turns.length;
-    const label = maxPrompt.prompt_text ? `"${trunc(maxPrompt.prompt_text, 70)}"` : '(no text)';
-    recs.push({ kind: maxCost > 5 ? 'warn' : 'tip',
-      title: `Most expensive prompt: ${$(maxCost)} — ${nturns} API call${nturns !== 1 ? 's' : ''}`,
-      detail: `${label} in ${maxSess.display_name}. Deep tool chains benefit from tighter scope upfront: name the files to touch and the approach to use.`
-    });
+
+    // 4c. Top-10 average vs overall average — flag if top-10 bar is high
+    const allPromptsFlat = [];
+    for (const sess of VIEW.sessions) for (const p of sess.prompts) allPromptsFlat.push(p);
+    if (allPromptsFlat.length > 10) {
+      const avgAll = s.total_cost / allPromptsFlat.length;
+      const avgTop10 = top10.reduce((sum,p)=>sum+p.cost,0) / top10.length;
+      const mult = avgTop10 / avgAll;
+      if (mult >= 5) {
+        recs.push({ kind: mult >= 15 ? 'warn' : 'tip',
+          title: `Top 10 prompts cost ${mult.toFixed(0)}× your average (${$(avgTop10)} vs ${$(avgAll)})`,
+          detail: `A small number of requests are far more expensive than your typical prompt. Adding a plan step before complex multi-file tasks is the highest-leverage change you can make.`
+        });
+      }
+    }
+
+    // 4d. Most expensive single prompt (named card)
+    if (p1.cost > 0.5) {
+      const nturns = p1.turns.length;
+      const label = p1.prompt_text ? `"${trunc(p1.prompt_text, 70)}"` : '(no prompt text)';
+      recs.push({ kind: p1.cost > 5 ? 'warn' : 'tip',
+        title: `Most expensive prompt: ${$(p1.cost)} — ${nturns} API call${nturns !== 1 ? 's' : ''}`,
+        detail: `${label} in ${p1._sess_display}. Deep tool chains benefit from tighter scope upfront: name the files to touch and the approach to use.`
+      });
+    }
+
+    // 4e. Top-10 project concentration
+    const projCounts = {};
+    for (const p of top10) projCounts[p._sess_display] = (projCounts[p._sess_display]||0) + 1;
+    const topProjEntry = Object.entries(projCounts).sort((a,b)=>b[1]-a[1])[0];
+    if (topProjEntry && topProjEntry[1] >= 5) {
+      recs.push({ kind:'tip',
+        title: `${topProjEntry[1]} of your 10 costliest prompts are in "${topProjEntry[0]}"`,
+        detail: `Most expensive work is concentrated in one project. Consider breaking large tasks into focused sessions — it keeps context smaller and cache reuse higher.`
+      });
+    }
   }
 
   // 5. Long tool chains
@@ -925,6 +1030,7 @@ if (!DATA.sessions?.length) {
   }
   VIEW = buildView(DATA.sessions);
   renderSummary();
+  renderTopPrompts();
   renderProjects();
   renderModels();
   renderChart();
